@@ -1,5 +1,17 @@
-mvn com.sonatype.clm:clm-maven-plugin:evaluate \
-  -Dclm.serverUrl=https://your-iq-server \
-  -Dclm.applicationId=AP19368-4210-xxx \
-  -Dclm.username=<token-user> -Dclm.password=<token-pass> \
-  -Dclm.stage=develop
+log4j.rootLogger=INFO, stdout
+
+log4j.appender.stdout=org.apache.log4j.ConsoleAppender
+log4j.appender.stdout.layout=org.apache.log4j.PatternLayout
+connect.log.pattern=[%d{yyyy-MM-dd HH:mm:ss,SSS}] %p %X{connector.context}%m (%c:%L)%n
+log4j.appender.stdout.layout.ConversionPattern=${connect.log.pattern}
+
+log4j.logger.org.apache.zookeeper=ERROR
+log4j.logger.org.reflections=ERROR
+
+
+
+kubectl edit configmap kafka-dev-log4j
+kubectl set env statefulset/kafka-dev-connect -c connect \
+  KAFKA_LOG4J_OPTS=-Dlog4j.configuration=file:/apps/kafka/etc/connect-log4j.properties
+kubectl logs -f kafka-dev-connect-0 -c connect
+
