@@ -14,7 +14,7 @@
 | 1 | `transform/NestedPayloadFlattener.java` | **New** – no-op flattener (deep copy only) | Small |
 | 2 | `strategy/UpsertEventsStrategy.java` | Wire the new flattener (1 line) | Trivial |
 | 3 | `event/EventContextBuilder.java` | Work on a payload copy, dotted `pmtIdPath`, stop mutating input | Medium |
-| 4 | `pipeline/UpsertEventPipelineBuilder.java` | `getPayloadMergeStage` → single `$cond` + `$literal` | Small |
+| 4 | `utils/Utils.java` | `getPayloadMergeStage` → recursive deep merge (`$mergeObjects` is shallow) + `$literal` | Medium |
 | 5 | `Utils.java` | `getPayloadFields` → walk nested path (22 callers unchanged) | Small |
 | 6 | `UpsertEventPipelineBuilder.getSpecialArraysStage` | ⚠️ Check that the array history isn't wiped | To verify |
 | 7 | Cleanup | Delete `JsonPayloadFlattener`, `json-flattener` dependency | Small |
@@ -149,28 +149,114 @@ Pass `nestedPayload` and `inputWithPayload` where `flattenedPayload` and `inputW
 
 ---
 
-## 4. `UpsertEventPipelineBuilder.getPayloadMergeStage(...)`
+## 4. `Utils.getPayloadMergeStage(dateCondition, payload)`
 
-The current implementation (not shown in the screenshots) builds one entry per flat key. Replace it with a **single field** that replaces the whole payload when the event is newer:
+### Current code
 
 ```java
-private static Document getPayloadMergeStage(Document dateCondition, Document payload) {
-    return new Document(PAYLOAD, new Document("$cond", List.of(
-            dateCondition,                          // event is newer → take new payload
-            new Document("$literal", payload),      // ⚠️ mandatory, see below
-            "$" + PAYLOAD                           // event is older → keep existing
+public static Document getPayloadMergeStage(Document dateCondition, Document payload) {
+    return new Document(PAYLOAD,
+        new Document(COND_MONGO_KEY, Arrays.asList(
+            dateCondition,
+            new Document("$mergeObjects", Arrays.asList("$payload", payload)),  // newer event: new values win
+            new Document("$mergeObjects", Arrays.asList(payload, "$payload"))   // older event: existing values win, new fills gaps
+        )));
+}
+```
+
+### Why it breaks with a nested payload
+
+**`$mergeObjects` is shallow.** It only merges **top-level keys**.
+
+- With the flat payload, every leaf was a top-level key (`"a/b/c"`), so this was effectively a **merge per leaf**. That's why the payload was flattened.
+- With a nested payload, `businessPaymentInformation` (and every other top-level object) is **replaced as a whole**:
+  - newer event: any sub-field that exists only in the stored document is **lost**
+  - older event: the existing sub-object wins entirely, so the older event **no longer fills missing sub-fields**
+
+There's also an existing bug: `payload` is passed **without `$literal`**, so values starting with `$` are read as field paths and keys starting with `$` are read as operators.
+
+### Option A: full replace (simplest)
+
+Use this only if you accept that an **older** event no longer fills gaps:
+
+```java
+public static Document getPayloadMergeStage(Document dateCondition, Document payload) {
+    return new Document(PAYLOAD, new Document(COND_MONGO_KEY, Arrays.asList(
+            dateCondition,
+            new Document("$literal", payload), // newer → take new payload as-is
+            "$" + PAYLOAD                      // older → keep existing
     )));
 }
 ```
 
-> ⚠️ **`$literal` is mandatory.** In an update pipeline, a document value is parsed as an *expression*:
-> - keys starting with `$` are read as operators, which causes an error or corrupts the data
-> - string values starting with `$` (e.g. `"$ABC"`) are read as **field references**
-> - an empty sub-document `{}` raises *"an empty object is not a valid value"*
->
-> `$literal` stores the value exactly as-is.
+### Option B (recommended): recursive deep merge, the same behaviour as the flat version
 
-The rest of `build()` stays as it is: `mainMergeStage.append(PROCESSING_DATE, ...)`, `ids`, `direction`, `lastEvent`, the recovery fields, `$set` and `getFilter(...)`.
+This builds one nested `$mergeObjects` per sub-object, so the merge still happens **per leaf**, exactly like the flat keys did. Arrays and scalars are leaves, which matches `KEEP_ARRAYS`.
+
+```java
+public static Document getPayloadMergeStage(Document dateCondition, Document payload) {
+    Document safePayload = payload == null ? new Document() : payload;
+    return new Document(PAYLOAD, new Document(COND_MONGO_KEY, Arrays.asList(
+            dateCondition,
+            deepMerge(PAYLOAD, safePayload, true),   // newer event: new leaves win
+            deepMerge(PAYLOAD, safePayload, false)   // older event: existing leaves win, new fills gaps
+    )));
+}
+
+/**
+ * Recursive $mergeObjects. Sub-documents are merged key by key; arrays and scalars are leaves.
+ * Keys of the stored document that are absent from the event are kept.
+ */
+private static Document deepMerge(String path, Document incoming, boolean incomingWins) {
+    String existing = "$" + path;
+
+    // stored value at 'path' if it is an object, else {} (avoids "$mergeObjects requires object inputs")
+    Document existingOrEmpty = new Document(COND_MONGO_KEY, Arrays.asList(
+            new Document("$eq", Arrays.asList(new Document("$type", existing), "object")),
+            existing,
+            new Document()));
+
+    Document fields = new Document();
+    for (Map.Entry<String, Object> entry : incoming.entrySet()) {
+        String key = entry.getKey();
+        if (key.startsWith("$") || key.contains(".")) {
+            throw new IllegalArgumentException("Unsupported payload key: " + path + "." + key);
+        }
+        String childPath = path + "." + key;
+        Object value = entry.getValue();
+
+        if (value instanceof Document child && !child.isEmpty()) {
+            fields.append(key, deepMerge(childPath, child, incomingWins));            // recurse
+        } else if (incomingWins && !(value instanceof Document)) {
+            fields.append(key, new Document("$literal", value));                      // new leaf wins
+        } else {
+            // older event, or empty {} in the event: keep existing, else take new
+            fields.append(key, new Document("$ifNull",
+                    Arrays.asList("$" + childPath, new Document("$literal", value))));
+        }
+    }
+
+    if (fields.isEmpty()) {
+        return existingOrEmpty;
+    }
+    return new Document("$mergeObjects", Arrays.asList(existingOrEmpty, fields));
+}
+```
+
+Imports needed: `java.util.Map`.
+
+**Notes on Option B**
+- The keys of `fields` are plain field names, and their values are expressions, so `$literal` only wraps the **leaves**.
+- Keys containing `.` or starting with `$` are invalid in an expression object, so the method throws. The exception goes to `errorHandler`; decide whether that event should go to the DLQ.
+- An empty `{}` in the event keeps the existing sub-object instead of wiping it. (The flat version would have overwritten it with `{}`.)
+- **Type conflicts:** if the stored value at a path is a scalar or an array and the event has an object there, the guard treats the old value as `{}`, so the new object wins. If the stored value is an **array of objects**, `"$payload.a.b"` resolves to an array of values. Avoid payload schemas where the same path is sometimes an array and sometimes an object.
+- The generated pipeline is roughly 2 × (number of leaves) in size. That's fine for ISO 20022 payloads, but don't log it at debug level in production.
+
+### Also
+- `getProcessingDateMergeStage` and `getLocalBusinessTimeMergeStage` are **unchanged**. They work on top-level fields, not on `payload`.
+- Use `"$" + PAYLOAD` instead of the hard-coded `"$payload"` string.
+- The rest of `UpsertEventPipelineBuilder.build()` stays as it is: `ids`, `direction`, `lastEvent`, the recovery fields, `$set` and `getFilter(...)`.
+- Regenerate the fixtures `src/test/resources/*/expected-query-result/pipeline-stage-1.json` and `pipeline-stage-2.json`. The generated pipeline shape changes completely.
 
 ---
 
