@@ -1,16 +1,38 @@
-test-mongo:
-  image: 
+Mongo Probe:
+  stage: Tests
+  extends:
+    - .ocp_m_runner            # same runner as your tests
+  image: $CI_REGISTRY/<path>/mongo:7.0   # same image as the service: it contains mongosh
   services:
-    - name: mongo:7    # or your internal registry path, see below
+    - name: $CI_REGISTRY/<path>/mongo:7.0
       alias: mongo
-      entrypoint: ["sh", "-c", "mkdir -p /tmp/db && exec mongod --dbpath /tmp/db --bind_ip_all --wiredTigerCacheSizeGB 0.25"]
+  dependencies: []
+  before_script: []
+  after_script: []
+  script:
+    - |
+      for i in $(seq 1 30); do
+        if mongosh "mongodb://localhost:27017/test" --quiet --eval 'db.runCommand({ ping: 1 })'; then
+          echo "✅ MongoDB reachable"
+          mongosh "mongodb://localhost:27017/test" --quiet --eval 'db.version()'
+          exit 0
+        fi
+        echo "waiting for mongo... ($i)"; sleep 2
+      done
+      echo "❌ MongoDB not reachable"; exit 1
+
+
+
+
+option good that I want 
+
+include:
+  - <your existing shared lib include>
+
+Java Test App:
+  services:
+    - name: $CI_REGISTRY/<path>/mongo:7.0   # internal mirror
+      alias: mongo
   variables:
-    MONGO_URL: "mongodb://localhost:27017"
-    KUBERNETES_SERVICE_MEMORY_REQUEST: "256Mi"
-    KUBERNETES_SERVICE_MEMORY_LIMIT: "768Mi"
-  script:
-    - mvn -B verify
+    MONGO_URI: "mongodb://localhost:27017/test"
 
-
-  script:
-    - for i in $(seq 1 30); do (echo > /dev/tcp/localhost/27017) 2>/dev/null && echo "Mongo is up" && break; sleep 2; done
