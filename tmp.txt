@@ -1,17 +1,16 @@
-log4j.rootLogger=INFO, stdout
+test-mongo:
+  image: 
+  services:
+    - name: mongo:7    # or your internal registry path, see below
+      alias: mongo
+      entrypoint: ["sh", "-c", "mkdir -p /tmp/db && exec mongod --dbpath /tmp/db --bind_ip_all --wiredTigerCacheSizeGB 0.25"]
+  variables:
+    MONGO_URL: "mongodb://localhost:27017"
+    KUBERNETES_SERVICE_MEMORY_REQUEST: "256Mi"
+    KUBERNETES_SERVICE_MEMORY_LIMIT: "768Mi"
+  script:
+    - mvn -B verify
 
-log4j.appender.stdout=org.apache.log4j.ConsoleAppender
-log4j.appender.stdout.layout=org.apache.log4j.PatternLayout
-connect.log.pattern=[%d{yyyy-MM-dd HH:mm:ss,SSS}] %p %X{connector.context}%m (%c:%L)%n
-log4j.appender.stdout.layout.ConversionPattern=${connect.log.pattern}
 
-log4j.logger.org.apache.zookeeper=ERROR
-log4j.logger.org.reflections=ERROR
-
-
-
-kubectl edit configmap kafka-dev-log4j
-kubectl set env statefulset/kafka-dev-connect -c connect \
-  KAFKA_LOG4J_OPTS=-Dlog4j.configuration=file:/apps/kafka/etc/connect-log4j.properties
-kubectl logs -f kafka-dev-connect-0 -c connect
-
+  script:
+    - for i in $(seq 1 30); do (echo > /dev/tcp/localhost/27017) 2>/dev/null && echo "Mongo is up" && break; sleep 2; done
