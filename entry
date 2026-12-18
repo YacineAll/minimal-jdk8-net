@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Generates the Kafka client config (SASL_SSL + keystore/truststore) from
+# environment variables and mounted secrets, then runs the given command.
+set -euo pipefail
+
+CONF="${KAFKA_CLIENT_CONFIG:-/tmp/kafka/client.properties}"
+mkdir -p "$(dirname "$CONF")"
+umask 077
+
+: "${BOOTSTRAP_SERVERS:?BOOTSTRAP_SERVERS is required}"
+
+SECURITY_PROTOCOL="${SECURITY_PROTOCOL:-SASL_SSL}"
+SASL_MECHANISM="${SASL_MECHANISM:-SCRAM-SHA-512}"   # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512
+
+# Build the JAAS line unless a full one is provided in SASL_JAAS_CONFIG
+if [[ -z "${SASL_JAAS_CONFIG:-}" ]]; then
+  : "${SASL_USERNAME:?SASL_USERNAME is required (or set SASL_JAAS_CONFIG)}"
+  : "${SASL_PASSWORD:?SASL_PASSWORD is required (or set SASL_JAAS_CONFIG)}"
+  case "$SASL_MECHANISM" in
+    PLAIN)    MODULE="org.apache.kafka.common.security.plain.PlainLoginModule" ;;
+    SCRAM-*)  MODULE="org.apache.kafka.common.security.scram.ScramLoginModule" ;;
+    *) echo "Unsupported SASL_MECHANISM=$SASL_MECHANISM, set SASL_JAAS_CONFIG yourself" >&2; exit 1 ;;
+  esac
+  SASL_JAAS_CONFIG="${MODULE} required username=\"${SASL_USERNAME}\" password=\"${SASL_PASSWORD}\";"
+fi
+
+{
+  echo "security.protocol=${SECURITY_PROTOCOL}"
+  echo "sasl.mechanism=${SASL_MECHANISM}"
+  echo "sasl.jaas.config=${SASL_JAAS_CONFIG}"
+
+  # Truststore (validates broker certificates)
+  if [[ -n "${SSL_TRUSTSTORE_LOCATION:-}" ]]; then
+    echo "ssl.truststore.location=${SSL_TRUSTSTORE_LOCATION}"
+    echo "ssl.truststore.password=${SSL_TRUSTSTORE_PASSWORD:-}"
+    echo "ssl.truststore.type=${SSL_TRUSTSTORE_TYPE:-JKS}"
+  fi
+
+  # Keystore (client certificate, mTLS)
+  if [[ -n "${SSL_KEYSTORE_LOCATION:-}" ]]; then
+    echo "ssl.keystore.location=${SSL_KEYSTORE_LOCATION}"
+    echo "ssl.keystore.password=${SSL_KEYSTORE_PASSWORD:-}"
+    echo "ssl.keystore.type=${SSL_KEYSTORE_TYPE:-JKS}"
+    echo "ssl.key.password=${SSL_KEY_PASSWORD:-${SSL_KEYSTORE_PASSWORD:-}}"
+  fi
+
+  # Set to empty string ONLY if broker certs don't match hostnames (dev only)
+  if [[ -n "${SSL_ENDPOINT_IDENTIFICATION_ALGORITHM+x}" ]]; then
+    echo "ssl.endpoint.identification.algorithm=${SSL_ENDPOINT_IDENTIFICATION_ALGORITHM}"
+  fi
+
+  # Extra free-form properties, one per line
+  if [[ -n "${KAFKA_EXTRA_PROPERTIES:-}" ]]; then
+    printf '%s\n' "$KAFKA_EXTRA_PROPERTIES"
+  fi
+} > "$CONF"
+
+echo "Kafka toolbox ready. Bootstrap: ${BOOTSTRAP_SERVERS} (${SECURITY_PROTOCOL}/${SASL_MECHANISM})"
+echo "Client config: ${CONF}  ->  run 'kt help'"
+
+exec "$@"
