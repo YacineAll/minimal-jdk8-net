@@ -1,0 +1,108 @@
+# Kafka toolbox - DEV / TEST namespaces only.
+#
+# Secrets: best is to REUSE the same secrets your apps already mount
+# (keystore, truststore, passwords, SASL user). Otherwise create them:
+#
+#   kubectl -n dev create secret generic kafka-toolbox-certs \
+#     --from-file=keystore.jks=./keystore.jks \
+#     --from-file=truststore.jks=./truststore.jks
+#
+#   kubectl -n dev create secret generic kafka-toolbox-credentials \
+#     --from-literal=sasl-username='my-dev-user' \
+#     --from-literal=sasl-password='***' \
+#     --from-literal=keystore-password='***' \
+#     --from-literal=key-password='***' \
+#     --from-literal=truststore-password='***'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-toolbox-config
+  namespace: dev
+data:
+  BOOTSTRAP_SERVERS: "kafka-1.mycompany.local:9093,kafka-2.mycompany.local:9093,kafka-3.mycompany.local:9093"
+  SECURITY_PROTOCOL: "SASL_SSL"
+  SASL_MECHANISM: "SCRAM-SHA-512"     # same value as your apps (PLAIN, SCRAM-SHA-256...)
+  SSL_KEYSTORE_LOCATION: "/etc/kafka/secrets/keystore.jks"
+  SSL_KEYSTORE_TYPE: "JKS"            # PKCS12 if your files are .p12
+  SSL_TRUSTSTORE_LOCATION: "/etc/kafka/secrets/truststore.jks"
+  SSL_TRUSTSTORE_TYPE: "JKS"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-toolbox
+  namespace: dev
+  labels: { app: kafka-toolbox, purpose: dev-testing }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: kafka-toolbox }
+  template:
+    metadata:
+      labels: { app: kafka-toolbox, purpose: dev-testing }
+    spec:
+      imagePullSecrets:
+        - name: artifactory-pull-secret          # your existing pull secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: toolbox
+          image: artifactory.mycompany.com/docker/dev/kafka-toolbox:1.0.0
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: kafka-toolbox-config }
+          env:
+            - name: SASL_USERNAME
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-credentials, key: sasl-username } }
+            - name: SASL_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-credentials, key: sasl-password } }
+            - name: SSL_KEYSTORE_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-credentials, key: keystore-password } }
+            - name: SSL_KEY_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-credentials, key: key-password } }
+            - name: SSL_TRUSTSTORE_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-credentials, key: truststore-password } }
+          volumeMounts:
+            - name: kafka-certs
+              mountPath: /etc/kafka/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: test-data                     # optional: test payloads
+              mountPath: /data
+              readOnly: true
+          resources:
+            requests: { cpu: 50m,  memory: 256Mi }
+            limits:   { cpu: "1",  memory: 768Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+      volumes:
+        - name: kafka-certs
+          secret:
+            secretName: kafka-toolbox-certs
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {}
+        - name: test-data
+          configMap:
+            name: kafka-toolbox-test-data
+            optional: true
+---
+# Optional: put sample messages here, they appear in /data inside the pod
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-toolbox-test-data
+  namespace: dev
+data:
+  orders.jsonl: |
+    {"orderId":"T-001","amount":10.5,"status":"NEW"}
+    {"orderId":"T-002","amount":99.0,"status":"NEW"}
+  orders-with-keys.txt: |
+    T-003|{"orderId":"T-003","amount":12.0,"status":"NEW"}
+    T-004|{"orderId":"T-004","amount":7.25,"status":"NEW"}
