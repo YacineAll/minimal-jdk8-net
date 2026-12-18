@@ -42,6 +42,15 @@ Java Test App:
 
 
 
+bootstrap.servers=${KAFKA_BROKERS}
+security.protocol=SASL_SSL
+sasl.mechanisms=SCRAM-SHA-512
+sasl.username=${KAFKA_USER}
+sasl.password=${KAFKA_PASSWORD}
+ssl.ca.location=/etc/kafka-ca/ca.pem
+
+
+
 confluentinc/cp-kcat: 7.9.0.
 
 apiVersion: apps/v1
