@@ -36,3 +36,61 @@ Java Test App:
   variables:
     MONGO_URI: "mongodb://localhost:27017/test"
 
+
+
+
+
+
+
+confluentinc/cp-kcat: 7.9.0.
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kcat-debug
+  namespace: dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: kcat-debug }
+  template:
+    metadata:
+      labels: { app: kcat-debug }
+    spec:
+      containers:
+      - name: kcat
+        image: confluentinc/cp-kcat:7.9.0
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            cat > /tmp/kcat.conf <<EOF
+            bootstrap.servers=${KAFKA_BROKERS}
+            security.protocol=SASL_SSL
+            sasl.mechanisms=PLAIN
+            sasl.username=${KAFKA_USER}
+            sasl.password=${KAFKA_PASSWORD}
+            EOF
+            exec sleep infinity
+        env:
+        - name: KCAT_CONFIG
+          value: /tmp/kcat.conf
+        - name: KAFKA_BROKERS
+          valueFrom: { secretKeyRef: { name: <app-secret>, key: <brokers-key> } }
+        - name: KAFKA_USER
+          valueFrom: { secretKeyRef: { name: <app-secret>, key: <user-key> } }
+        - name: KAFKA_PASSWORD
+          valueFrom: { secretKeyRef: { name: <app-secret>, key: <password-key> } }
+        resources:
+          requests: { cpu: 10m, memory: 32Mi }
+          limits: { cpu: 200m, memory: 128Mi }
+
+
+kubectl exec -it -n dev deploy/kcat-debug -- sh
+
+kcat -L                                   # list brokers/topics
+kcat -C -t my-topic -o beginning -e \
+  -f 'p%p o%o key=%k: %s\n'               # read whole topic
+kcat -C -t my-topic -o end                # follow new messages live
+echo '{"id":1}' | kcat -P -t my-topic     # inject one message
+kcat -P -t my-topic -K:                   # type key:value lines
+
