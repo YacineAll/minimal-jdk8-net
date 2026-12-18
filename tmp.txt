@@ -1,4 +1,4 @@
-Mongo Probe:
+Monti Probe:
   stage: Tests
   extends:
     - .ocp_m_runner            # same runner as your tests
@@ -102,4 +102,50 @@ kcat -C -t my-topic -o beginning -e \
 kcat -C -t my-topic -o end                # follow new messages live
 echo '{"id":1}' | kcat -P -t my-topic     # inject one message
 kcat -P -t my-topic -K:                   # type key:value lines
+
+
+      containers:
+      - name: kafka-tools
+        image: <your-artifactory>/confluentinc/cp-kafka:<tag>
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            cat > /tmp/client.properties <<EOF
+            security.protocol=SASL_SSL
+            sasl.mechanism=SCRAM-SHA-512
+            sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="${KAFKA_USER}" password="${KAFKA_PASSWORD}";
+            ssl.truststore.location=/etc/kafka-ca/truststore.jks
+            ssl.truststore.password=${TRUSTSTORE_PASSWORD}
+            EOF
+            exec sleep infinity
+        env:
+        - name: KAFKA_HEAP_OPTS
+          value: "-Xms64m -Xmx256m"
+        # + KAFKA_BROKERS, KAFKA_USER, KAFKA_PASSWORD, TRUSTSTORE_PASSWORD
+        #   from your app's Secret (secretKeyRef)
+        resources:
+          limits: { memory: 512Mi }
+        volumeMounts:
+        - { name: kafka-ca, mountPath: /etc/kafka-ca, readOnly: true }
+      volumes:
+      - name: kafka-ca
+        secret: { secretName: <secret-with-truststore.jks> }
+
+
+C=/tmp/client.properties; B=$KAFKA_BROKERS
+
+kafka-topics --bootstrap-server $B --command-config $C --list
+
+kafka-console-consumer --bootstrap-server $B --consumer.config $C \
+  --topic my-topic --from-beginning \
+  --property print.key=true --property print.partition=true \
+  --property print.offset=true
+
+kafka-console-producer --bootstrap-server $B --producer.config $C \
+  --topic my-topic --property parse.key=true --property key.separator=:
+
+kafka-consumer-groups --bootstrap-server $B --command-config $C \
+  --describe --group my-app-group     # shows lag
+
+
 
