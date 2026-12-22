@@ -63,3 +63,14 @@ kt lag my-new-service              # 3. lag back to 0 = your app consumed everyt
   and moves its offsets. Leaving `-g` out gives a throwaway group.
 - Scale the pod to 0 when you don't need it:
   `kubectl -n dev scale deploy/kafka-toolbox --replicas=0`
+
+
+rm -rf rpmdb
+
+docker build --no-cache --progress=plain - <<'EOF'
+FROM docker.artifactory-dogen.group.echonet/confluentinc/cp-kafka:8.4.1-3-ubi9 AS target
+FROM docker.artifactory-dogen.group.echonet/ubi9/ubi:9.5
+COPY --from=target / /target
+RUN echo "Packages: $(rpm --root /target -qa | wc -l)"; \
+    rpm --root /target -qa | grep -i brotli || echo "NO BROTLI RPM REGISTERED"
+EOF
