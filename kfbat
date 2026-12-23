@@ -1,0 +1,509 @@
+# Kafbat UI on Kubernetes (DEV / TEST), two Kafka clusters (legacy + on-premise), SASL_SSL with keystore and truststore, port-forward access
+
+This guide deploys **Kafbat UI**, a free open-source web UI for Apache Kafka, in one pod in your
+Kubernetes cluster. It connects to **both** of your Kafka clusters, **legacy** and **on-premise**,
+each with **SASL_SSL** and the same **keystore / truststore / key password** your apps already use
+on that cluster. You switch between them in the UI.
+
+You reach it with `kubectl port-forward`, so you need **no VIP, LoadBalancer or Ingress**.
+
+What you will be able to do:
+
+- Browse messages in any topic (key, value, headers, partition, offset, timestamp)
+- Search and filter messages, jump to an offset or a date, export results
+- Produce test messages from the browser
+- See consumer groups and their **lag per partition**, which shows whether your app is consuming
+- See topic configs, partitions, replicas and brokers
+
+---
+
+## 0. Versions used in this guide
+
+| Component | Value |
+|---|---|
+| Docker image | `ghcr.io/kafbat/kafka-ui:v1.5.1` |
+| Helm chart | `kafbat-ui/kafka-ui`, chart version `1.6.6` (app version `v1.5.1`) |
+| Helm repo URL | `https://kafbat.github.io/helm-charts` |
+| Namespace in examples | `dev` |
+| Release name | `kafbat-ui` (the Service is also called `kafbat-ui`) |
+
+Replace these placeholders everywhere:
+
+| Placeholder | Meaning |
+|---|---|
+| `artifactory.mycompany.com/docker` | Your Artifactory Docker registry path |
+| `artifactory-pull-secret` | Your existing image pull secret in the namespace |
+| `kafka-1.mycompany.local:9093,...` | Your Kafka bootstrap servers (same as your apps) |
+| `SCRAM-SHA-512` | Your SASL mechanism (same as your apps: `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`) |
+
+---
+
+## 1. The image you need
+
+There is only **one image**:
+
+```
+ghcr.io/kafbat/kafka-ui:v1.5.1
+```
+
+It is also published as `kafbat/kafka-ui:v1.5.1` on Docker Hub and
+`public.ecr.aws/kafbat/kafka-ui:v1.5.1`. They are the same image.
+
+### 1.a. If your Artifactory has a remote/proxy repo for ghcr.io or Docker Hub
+
+Ask for, or use, the proxied path directly, for example:
+
+```
+artifactory.mycompany.com/docker/kafbat/kafka-ui:v1.5.1
+```
+
+### 1.b. If you must copy it into Artifactory yourself
+
+From a machine with internet access and access to Artifactory:
+
+```bash
+docker pull ghcr.io/kafbat/kafka-ui:v1.5.1
+
+docker tag ghcr.io/kafbat/kafka-ui:v1.5.1 \
+  artifactory.mycompany.com/docker/kafbat/kafka-ui:v1.5.1
+
+docker login artifactory.mycompany.com
+docker push artifactory.mycompany.com/docker/kafbat/kafka-ui:v1.5.1
+```
+
+Check that the image is visible in Artifactory under `docker/kafbat/kafka-ui/v1.5.1`.
+
+---
+
+## 2. The Helm chart
+
+### 2.a. If your machine can reach the internet (or Artifactory proxies the Helm repo)
+
+```bash
+helm repo add kafbat-ui https://kafbat.github.io/helm-charts
+helm repo update
+helm search repo kafbat-ui/kafka-ui --versions | head
+```
+
+### 2.b. If your cluster network is closed (no internet)
+
+On a machine with internet, download the chart as a file:
+
+```bash
+helm repo add kafbat-ui https://kafbat.github.io/helm-charts
+helm pull kafbat-ui/kafka-ui --version 1.6.6
+# -> creates kafka-ui-1.6.6.tgz
+```
+
+Then use one of these:
+
+- Copy `kafka-ui-1.6.6.tgz` to the machine where you run `helm` and install from the file
+  (see step 5, option B), or
+- Upload it to an Artifactory Helm repository and `helm repo add` that internal repo instead.
+
+---
+
+## 3. Create the Kubernetes Secrets
+
+Kafbat UI needs the same things as your producer and consumer apps:
+
+1. The **keystore** and **truststore** files
+2. The **keystore password**, **key password** and **truststore password**
+3. The **SASL username and password**, written as a full JAAS line
+
+> **Tip:** if your apps already have these Secrets in the `dev` namespace, you can **reuse them**.
+> Change the secret names and keys in `values-dev.yaml` (step 4) to match them, and skip this step.
+
+You have **two clusters**, **legacy** and **on-premise**, so you create these Secrets **once per cluster**.
+
+### 3.1. Secrets with the certificate files
+
+```bash
+# legacy cluster
+kubectl -n dev create secret generic kafbat-ui-legacy-certs \
+  --from-file=keystore.jks=./legacy/keystore.jks \
+  --from-file=truststore.jks=./legacy/truststore.jks
+
+# on-premise cluster
+kubectl -n dev create secret generic kafbat-ui-onprem-certs \
+  --from-file=keystore.jks=./onprem/keystore.jks \
+  --from-file=truststore.jks=./onprem/truststore.jks
+```
+
+If your files are PKCS12 (`.p12`), keep their names and set the `*_TYPE` values to `PKCS12` in step 4.
+
+### 3.2. Secrets with the passwords and the SASL JAAS line
+
+For **SCRAM** (`SCRAM-SHA-256` or `SCRAM-SHA-512`):
+
+```bash
+# legacy cluster
+kubectl -n dev create secret generic kafbat-ui-legacy-kafka \
+  --from-literal=sasl-jaas-config='org.apache.kafka.common.security.scram.ScramLoginModule required username="LEGACY_DEV_USER" password="LEGACY_DEV_PASSWORD";' \
+  --from-literal=keystore-password='KEYSTORE_PASSWORD' \
+  --from-literal=key-password='KEY_PASSWORD' \
+  --from-literal=truststore-password='TRUSTSTORE_PASSWORD'
+
+# on-premise cluster
+kubectl -n dev create secret generic kafbat-ui-onprem-kafka \
+  --from-literal=sasl-jaas-config='org.apache.kafka.common.security.scram.ScramLoginModule required username="ONPREM_DEV_USER" password="ONPREM_DEV_PASSWORD";' \
+  --from-literal=keystore-password='KEYSTORE_PASSWORD' \
+  --from-literal=key-password='KEY_PASSWORD' \
+  --from-literal=truststore-password='TRUSTSTORE_PASSWORD'
+```
+
+For **PLAIN**, only the JAAS line changes:
+
+```
+org.apache.kafka.common.security.plain.PlainLoginModule required username="MY_DEV_USER" password="MY_DEV_PASSWORD";
+```
+
+Notes:
+
+- Keep the single quotes `'...'` around the JAAS line, and the `;` at the end of it.
+- Use a **dev / test Kafka user**. Kafbat UI can read every topic this user can read.
+- Check the secrets:
+
+```bash
+kubectl -n dev get secret kafbat-ui-legacy-certs kafbat-ui-legacy-kafka kafbat-ui-onprem-certs kafbat-ui-onprem-kafka
+kubectl -n dev describe secret kafbat-ui-onprem-kafka     # shows keys, not values
+```
+
+---
+
+## 4. The values file: `values-dev.yaml`
+
+Create this file next to where you run `helm`:
+
+```yaml
+# values-dev.yaml - Kafbat UI, DEV namespace, SASL_SSL + JKS, access with port-forward
+
+replicaCount: 1
+
+# Service, Deployment and pod names will all be "kafbat-ui"
+fullnameOverride: kafbat-ui
+
+image:
+  registry: docker.artifactory-dogen.group.echonet   # your Artifactory Docker registry
+  repository: kafbat/kafka-ui
+  tag: v1.5.1
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: artifactory-pull-secret               # your existing pull secret
+
+envs:
+  # Non-secret settings (the chart puts them in a ConfigMap)
+  config:
+    # ===================== Cluster 0: legacy =====================
+    KAFKA_CLUSTERS_0_NAME: "legacy"
+    KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "legacy-kafka-1.mycompany.local:9093,legacy-kafka-2.mycompany.local:9093,legacy-kafka-3.mycompany.local:9093"
+    KAFKA_CLUSTERS_0_PROPERTIES_SECURITY_PROTOCOL: "SASL_SSL"
+    KAFKA_CLUSTERS_0_PROPERTIES_SASL_MECHANISM: "SCRAM-SHA-512"       # same as your apps on legacy
+    KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_LOCATION: "/etc/kafka/secrets/legacy/truststore.jks"
+    KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_TYPE: "JKS"            # or PKCS12
+    KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEYSTORE_LOCATION: "/etc/kafka/secrets/legacy/keystore.jks"
+    KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEYSTORE_TYPE: "JKS"              # or PKCS12
+    # KAFKA_CLUSTERS_0_PROPERTIES_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM: ""   # dev only, if hostnames don't match
+    KAFKA_CLUSTERS_0_READONLY: "false"     # "true" = view only on legacy
+    # KAFKA_CLUSTERS_0_SCHEMAREGISTRY: "https://legacy-schema-registry.mycompany.local:8081"
+
+    # ===================== Cluster 1: on-premise =====================
+    KAFKA_CLUSTERS_1_NAME: "onprem"
+    KAFKA_CLUSTERS_1_BOOTSTRAPSERVERS: "onprem-kafka-1.mycompany.local:9093,onprem-kafka-2.mycompany.local:9093,onprem-kafka-3.mycompany.local:9093"
+    KAFKA_CLUSTERS_1_PROPERTIES_SECURITY_PROTOCOL: "SASL_SSL"
+    KAFKA_CLUSTERS_1_PROPERTIES_SASL_MECHANISM: "SCRAM-SHA-512"       # same as your apps on onprem
+    KAFKA_CLUSTERS_1_PROPERTIES_SSL_TRUSTSTORE_LOCATION: "/etc/kafka/secrets/onprem/truststore.jks"
+    KAFKA_CLUSTERS_1_PROPERTIES_SSL_TRUSTSTORE_TYPE: "JKS"
+    KAFKA_CLUSTERS_1_PROPERTIES_SSL_KEYSTORE_LOCATION: "/etc/kafka/secrets/onprem/keystore.jks"
+    KAFKA_CLUSTERS_1_PROPERTIES_SSL_KEYSTORE_TYPE: "JKS"
+    # KAFKA_CLUSTERS_1_PROPERTIES_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM: ""
+    KAFKA_CLUSTERS_1_READONLY: "false"
+    # KAFKA_CLUSTERS_1_SCHEMAREGISTRY: "https://onprem-schema-registry.mycompany.local:8081"
+
+    # ===================== UI settings =====================
+    # Only reachable through port-forward, so the UI has no login page
+    AUTH_TYPE: "DISABLED"
+    # Clusters can't be added or changed from the UI, only in this file
+    DYNAMIC_CONFIG_ENABLED: "false"
+
+  # Secret settings, read from the Secrets created in step 3
+  secretMappings:
+    # ---------- legacy (cluster 0) ----------
+    KAFKA_CLUSTERS_0_PROPERTIES_SASL_JAAS_CONFIG:
+      name: kafbat-ui-legacy-kafka
+      keyName: sasl-jaas-config
+    KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEYSTORE_PASSWORD:
+      name: kafbat-ui-legacy-kafka
+      keyName: keystore-password
+    KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEY_PASSWORD:
+      name: kafbat-ui-legacy-kafka
+      keyName: key-password
+    KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_PASSWORD:
+      name: kafbat-ui-legacy-kafka
+      keyName: truststore-password
+    # ---------- on-premise (cluster 1) ----------
+    KAFKA_CLUSTERS_1_PROPERTIES_SASL_JAAS_CONFIG:
+      name: kafbat-ui-onprem-kafka
+      keyName: sasl-jaas-config
+    KAFKA_CLUSTERS_1_PROPERTIES_SSL_KEYSTORE_PASSWORD:
+      name: kafbat-ui-onprem-kafka
+      keyName: keystore-password
+    KAFKA_CLUSTERS_1_PROPERTIES_SSL_KEY_PASSWORD:
+      name: kafbat-ui-onprem-kafka
+      keyName: key-password
+    KAFKA_CLUSTERS_1_PROPERTIES_SSL_TRUSTSTORE_PASSWORD:
+      name: kafbat-ui-onprem-kafka
+      keyName: truststore-password
+
+# Mount each cluster's keystore.jks and truststore.jks in its own folder
+volumes:
+  - name: legacy-certs
+    secret:
+      secretName: kafbat-ui-legacy-certs
+      defaultMode: 0440
+  - name: onprem-certs
+    secret:
+      secretName: kafbat-ui-onprem-certs
+      defaultMode: 0440
+
+volumeMounts:
+  - name: legacy-certs
+    mountPath: /etc/kafka/secrets/legacy
+    readOnly: true
+  - name: onprem-certs
+    mountPath: /etc/kafka/secrets/onprem
+    readOnly: true
+
+# Java app: give it enough memory
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+# Internal only. No VIP, no LoadBalancer, no Ingress.
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+```
+
+### How the settings work
+
+- Every `KAFKA_CLUSTERS_0_PROPERTIES_XXX_YYY` variable becomes the Kafka client property
+  `xxx.yyy`. For example, `..._SSL_KEY_PASSWORD` becomes `ssl.key.password`. You can add any
+  other Kafka client property the same way.
+- The values under `secretMappings` are never written into the values file. The pod reads them
+  from your Kubernetes Secrets.
+- The chart already runs the pod as a non-root user (uid 1000) with `fsGroup: 2000`.
+  That is why `defaultMode: 0440` on the certificate Secret is enough for the app to read the files.
+
+### Two clusters in one UI
+
+- Cluster `0` is **legacy** and cluster `1` is **onprem**. Both appear in the UI's cluster
+  selector at the top left, and every page (Topics, Messages, Consumers) is per cluster.
+- Each cluster has its own SASL user, certificates and passwords, so they can be different.
+- If both clusters use the **same** certificate files, keep only one Secret and volume, and point
+  both `*_LOCATION` settings at the same paths.
+- To add a third cluster later, copy a block with index `2` (`KAFKA_CLUSTERS_2_...`).
+- You can make one cluster view-only, for example `KAFKA_CLUSTERS_0_READONLY: "true"` for legacy.
+
+---
+
+## 5. Launch (install)
+
+### Option A: from the Helm repo
+
+```bash
+helm upgrade --install kafbat-ui kafbat-ui/kafka-ui \
+  --version 1.6.6 \
+  --namespace dev \
+  -f values-dev.yaml
+```
+
+### Option B: from the downloaded chart file (closed network)
+
+```bash
+helm upgrade --install kafbat-ui ./kafka-ui-1.6.6.tgz \
+  --namespace dev \
+  -f values-dev.yaml
+```
+
+`helm upgrade --install` installs the first time and updates the next times. Use the same command
+every time you change `values-dev.yaml`.
+
+### Preview before installing (optional)
+
+To see the Kubernetes YAML Helm will create, without installing anything:
+
+```bash
+helm template kafbat-ui kafbat-ui/kafka-ui --version 1.6.6 -n dev -f values-dev.yaml | less
+```
+
+---
+
+## 6. Check that it is running
+
+```bash
+kubectl -n dev get pods -l app.kubernetes.io/instance=kafbat-ui
+# STATUS must be Running and READY 1/1 (it takes about 30-60 s to start)
+
+kubectl -n dev logs deploy/kafbat-ui --tail=100
+```
+
+In the logs, look for:
+
+- `Started KafkaUiApplication`: the app is up.
+- Errors about `SSL handshake`, `SaslAuthenticationException` or `keystore`: see section 10.
+
+---
+
+## 7. Open the UI with port-forward
+
+### 7.1. Standard case: you run `kubectl` on your own PC
+
+```bash
+kubectl -n dev port-forward svc/kafbat-ui 8080:80
+```
+
+Leave this terminal open, then open in your browser:
+
+```
+http://localhost:8080
+```
+
+Press `Ctrl+C` to close the tunnel. The UI keeps running in the cluster.
+
+If port 8080 is already used on your PC, pick another local port:
+
+```bash
+kubectl -n dev port-forward svc/kafbat-ui 9090:80
+# -> http://localhost:9090
+```
+
+### 7.2. If you run `kubectl` on a bastion or jump server
+
+Run the port-forward on the bastion:
+
+```bash
+kubectl -n dev port-forward svc/kafbat-ui 8080:80
+```
+
+Then, from your PC, open an SSH tunnel to the bastion:
+
+```bash
+ssh -L 8080:localhost:8080 myuser@bastion.mycompany.local
+```
+
+Open `http://localhost:8080` on your PC.
+
+### 7.3. Small helper (optional)
+
+Add this to your `~/.bashrc` to type `kui` instead:
+
+```bash
+alias kui='kubectl -n dev port-forward svc/kafbat-ui 8080:80'
+```
+
+---
+
+## 8. Using Kafbat UI for your tests
+
+### See the data inside a topic
+
+1. Open **Topics**, then click your topic and open the **Messages** tab.
+2. Choose where to start:
+   - **Newest** for the last messages
+   - **Oldest** to read from the beginning
+   - **From offset**, with a partition and an offset
+   - **From timestamp**, with a date and time, for example the time of your test
+3. Open a message to see its **key, value, headers, partition, offset and timestamp**.
+4. Use the **search / filter** box to find a message by text. For example, search for your order
+   ID or the correlation ID in a header.
+
+### Inject test data
+
+Open your topic and choose **Produce message**. Fill in the key, value (JSON) and headers.
+
+### Check if your app consumed the data
+
+Open **Consumers** and click your app's consumer group:
+
+- **Lag = 0** on every partition: your app consumed everything.
+- **Lag keeps growing**: your app is slow, stopped, or failing on a message.
+- **Group not listed or no members**: your app is not connected, or uses another `group.id`.
+
+### Find where data is lost in a pipeline
+
+For a pipeline `topic-in -> app A -> topic-mid -> app B -> topic-out`:
+
+1. Produce a message with a unique ID in `topic-in`.
+2. Search for that ID in `topic-in`, then in `topic-mid`, then in `topic-out`.
+3. The first topic where the ID is missing is right after the app that lost or rejected it.
+   Check that app's logs and its consumer group lag.
+
+---
+
+## 9. Update, stop, remove
+
+```bash
+# Change values-dev.yaml, then apply it
+helm upgrade --install kafbat-ui kafbat-ui/kafka-ui --version 1.6.6 -n dev -f values-dev.yaml
+
+# Restart the pod (for example after changing a Secret)
+kubectl -n dev rollout restart deploy/kafbat-ui
+
+# Pause it without uninstalling (0 pods)
+kubectl -n dev scale deploy/kafbat-ui --replicas=0
+kubectl -n dev scale deploy/kafbat-ui --replicas=1
+
+# Remove everything installed by Helm (the Secrets from step 3 stay)
+helm uninstall kafbat-ui -n dev
+```
+
+> A pod does **not** see Secret changes in environment variables until it restarts.
+> After you change a password Secret, run `kubectl rollout restart`.
+
+---
+
+## 10. Troubleshooting
+
+| Symptom (pod status or logs) | Likely cause | Fix |
+|---|---|---|
+| `ImagePullBackOff` / `ErrImagePull` | Wrong image path, or missing pull secret | Check `image.registry/repository/tag` and `imagePullSecrets`. Run `kubectl -n dev describe pod <pod>` |
+| `CreateContainerConfigError` | A Secret or key name in `secretMappings` doesn't exist | `kubectl -n dev describe pod <pod>` shows which one. Check names with `kubectl describe secret` |
+| `Keystore was tampered with, or password was incorrect` | Wrong keystore or truststore password | Fix the Secret, then `rollout restart` |
+| `Cannot recover key` / `Given final block not properly padded` | Wrong **key** password (`ssl.key.password`) | Fix `key-password` in the Secret |
+| `PKIX path building failed` / `SSL handshake failed` | Truststore doesn't contain the broker CA | Use the same truststore as your apps |
+| `No subject alternative names matching` | Broker certificate hostname mismatch | Use the exact broker hostnames, or (dev only) set `..._SSL_ENDPOINT_IDENTIFICATION_ALGORITHM: ""` |
+| `SaslAuthenticationException` / `Authentication failed` | Wrong user, password or mechanism | Check the JAAS line and `SASL_MECHANISM` (same as your apps) |
+| Cluster shown **offline**, timeouts | Pod can't reach the brokers (network policy, firewall) | From the toolbox pod or a debug pod, test `nc -vz kafka-1.mycompany.local 9093` |
+| Topics list empty or some topics missing | Kafka ACLs of this user | The user needs `Describe` and `Read` on topics, and `Describe` on groups (plus `DescribeConfigs` to see configs) |
+| Pod restarts with `OOMKilled` | Not enough memory | Raise `resources.limits.memory` to `1536Mi` |
+| `port-forward` says `address already in use` | Local port 8080 is busy | Use another port: `8081:80` |
+| `port-forward` stops after a while | Idle timeout | Run the command again. That's normal for port-forward |
+
+Useful debug commands:
+
+```bash
+kubectl -n dev describe pod -l app.kubernetes.io/instance=kafbat-ui
+kubectl -n dev logs deploy/kafbat-ui -f
+kubectl -n dev exec deploy/kafbat-ui -- ls -l /etc/kafka/secrets
+kubectl -n dev exec deploy/kafbat-ui -- env | grep KAFKA_CLUSTERS_ | grep -v -i -E 'password|jaas'
+```
+
+---
+
+## 11. Safety rules (DEV / TEST only)
+
+- Use a **dev/test Kafka user** with ACLs limited to dev/test topics.
+- Anyone with `port-forward` rights on the `dev` namespace can open the UI. Keep namespace access restricted.
+- Set `KAFKA_CLUSTERS_0_READONLY: "true"` (legacy) or `KAFKA_CLUSTERS_1_READONLY: "true"` (onprem) if people should only look at data and never produce or delete from the UI.
+- Never point this instance at production with write access.
+- If you later expose it with an Ingress instead of port-forward, **turn on login first**:
+  set `AUTH_TYPE` to `LOGIN_FORM`, or set up LDAP or OAuth.
