@@ -106,3 +106,162 @@ data:
   orders-with-keys.txt: |
     T-003|{"orderId":"T-003","amount":12.0,"status":"NEW"}
     T-004|{"orderId":"T-004","amount":7.25,"status":"NEW"}
+
+
+
+
+#############
+
+# Kafka toolbox - DEV / TEST namespaces only - TWO clusters: legacy + onprem
+#
+# Secrets: best is to REUSE the secrets your apps already mount for each cluster.
+# Otherwise create them (one certs secret + one credentials secret PER cluster):
+#
+#   # ---- legacy cluster ----
+#   kubectl -n dev create secret generic kafka-toolbox-legacy-certs \
+#     --from-file=keystore.jks=./legacy/keystore.jks \
+#     --from-file=truststore.jks=./legacy/truststore.jks
+#   kubectl -n dev create secret generic kafka-toolbox-legacy-credentials \
+#     --from-literal=sasl-username='legacy-dev-user' \
+#     --from-literal=sasl-password='***' \
+#     --from-literal=keystore-password='***' \
+#     --from-literal=key-password='***' \
+#     --from-literal=truststore-password='***'
+#
+#   # ---- on-premise cluster ----
+#   kubectl -n dev create secret generic kafka-toolbox-onprem-certs \
+#     --from-file=keystore.jks=./onprem/keystore.jks \
+#     --from-file=truststore.jks=./onprem/truststore.jks
+#   kubectl -n dev create secret generic kafka-toolbox-onprem-credentials \
+#     --from-literal=sasl-username='onprem-dev-user' \
+#     --from-literal=sasl-password='***' \
+#     --from-literal=keystore-password='***' \
+#     --from-literal=key-password='***' \
+#     --from-literal=truststore-password='***'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-toolbox-config
+  namespace: dev
+data:
+  # Cluster names used by kt (kt -c legacy ..., kt -c onprem ...)
+  KAFKA_CLUSTERS: "legacy onprem"
+  KT_DEFAULT_CLUSTER: "onprem"
+
+  # ---------------- legacy cluster ----------------
+  LEGACY_BOOTSTRAP_SERVERS: "legacy-kafka-1.mycompany.local:9093,legacy-kafka-2.mycompany.local:9093,legacy-kafka-3.mycompany.local:9093"
+  LEGACY_SECURITY_PROTOCOL: "SASL_SSL"
+  LEGACY_SASL_MECHANISM: "SCRAM-SHA-512"          # same value as your apps on legacy
+  LEGACY_SSL_KEYSTORE_LOCATION: "/etc/kafka/secrets/legacy/keystore.jks"
+  LEGACY_SSL_KEYSTORE_TYPE: "JKS"                 # PKCS12 if .p12
+  LEGACY_SSL_TRUSTSTORE_LOCATION: "/etc/kafka/secrets/legacy/truststore.jks"
+  LEGACY_SSL_TRUSTSTORE_TYPE: "JKS"
+
+  # ---------------- on-premise cluster ----------------
+  ONPREM_BOOTSTRAP_SERVERS: "onprem-kafka-1.mycompany.local:9093,onprem-kafka-2.mycompany.local:9093,onprem-kafka-3.mycompany.local:9093"
+  ONPREM_SECURITY_PROTOCOL: "SASL_SSL"
+  ONPREM_SASL_MECHANISM: "SCRAM-SHA-512"          # same value as your apps on onprem
+  ONPREM_SSL_KEYSTORE_LOCATION: "/etc/kafka/secrets/onprem/keystore.jks"
+  ONPREM_SSL_KEYSTORE_TYPE: "JKS"
+  ONPREM_SSL_TRUSTSTORE_LOCATION: "/etc/kafka/secrets/onprem/truststore.jks"
+  ONPREM_SSL_TRUSTSTORE_TYPE: "JKS"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-toolbox
+  namespace: dev
+  labels: { app: kafka-toolbox, purpose: dev-testing }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: kafka-toolbox }
+  template:
+    metadata:
+      labels: { app: kafka-toolbox, purpose: dev-testing }
+    spec:
+      imagePullSecrets:
+        - name: artifactory-pull-secret          # your existing pull secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: toolbox
+          image: docker.artifactory-dogen.group.echonet/<your-repo>/pds-kafka-tools:1.1.0
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: kafka-toolbox-config }
+          env:
+            # ---------- legacy secrets ----------
+            - name: LEGACY_SASL_USERNAME
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-legacy-credentials, key: sasl-username } }
+            - name: LEGACY_SASL_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-legacy-credentials, key: sasl-password } }
+            - name: LEGACY_SSL_KEYSTORE_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-legacy-credentials, key: keystore-password } }
+            - name: LEGACY_SSL_KEY_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-legacy-credentials, key: key-password } }
+            - name: LEGACY_SSL_TRUSTSTORE_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-legacy-credentials, key: truststore-password } }
+            # ---------- on-premise secrets ----------
+            - name: ONPREM_SASL_USERNAME
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-onprem-credentials, key: sasl-username } }
+            - name: ONPREM_SASL_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-onprem-credentials, key: sasl-password } }
+            - name: ONPREM_SSL_KEYSTORE_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-onprem-credentials, key: keystore-password } }
+            - name: ONPREM_SSL_KEY_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-onprem-credentials, key: key-password } }
+            - name: ONPREM_SSL_TRUSTSTORE_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-toolbox-onprem-credentials, key: truststore-password } }
+          volumeMounts:
+            - name: legacy-certs
+              mountPath: /etc/kafka/secrets/legacy
+              readOnly: true
+            - name: onprem-certs
+              mountPath: /etc/kafka/secrets/onprem
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: test-data                     # optional: test payloads
+              mountPath: /data
+              readOnly: true
+          resources:
+            requests: { cpu: 50m,  memory: 256Mi }
+            limits:   { cpu: "1",  memory: 768Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+      volumes:
+        - name: legacy-certs
+          secret:
+            secretName: kafka-toolbox-legacy-certs
+            defaultMode: 0440
+        - name: onprem-certs
+          secret:
+            secretName: kafka-toolbox-onprem-certs
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {}
+        - name: test-data
+          configMap:
+            name: kafka-toolbox-test-data
+            optional: true
+---
+# Optional: put sample messages here, they appear in /data inside the pod
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-toolbox-test-data
+  namespace: dev
+data:
+  orders.jsonl: |
+    {"orderId":"T-001","amount":10.5,"status":"NEW"}
+    {"orderId":"T-002","amount":99.0,"status":"NEW"}
+  orders-with-keys.txt: |
+    T-003|{"orderId":"T-003","amount":12.0,"status":"NEW"}
+    T-004|{"orderId":"T-004","amount":7.25,"status":"NEW"}
+
