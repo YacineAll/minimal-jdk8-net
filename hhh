@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Minimal entrypoint: writes /tmp/client.properties for ONE cluster, then keeps the pod alive.
+set -euo pipefail
+
+: "${BOOTSTRAP_SERVERS:?missing}"
+: "${SASL_USERNAME:?missing}"
+: "${SASL_PASSWORD:?missing}"
+: "${SSL_TRUSTSTORE_LOCATION:?missing}"
+: "${SSL_KEYSTORE_LOCATION:?missing}"
+
+SASL_MECHANISM="${SASL_MECHANISM:-SCRAM-SHA-512}"
+if [[ "$SASL_MECHANISM" == "PLAIN" ]]; then
+  MODULE="org.apache.kafka.common.security.plain.PlainLoginModule"
+else
+  MODULE="org.apache.kafka.common.security.scram.ScramLoginModule"
+fi
+
+umask 077
+cat > /tmp/client.properties <<EOF
+security.protocol=SASL_SSL
+sasl.mechanism=${SASL_MECHANISM}
+sasl.jaas.config=${MODULE} required username="${SASL_USERNAME}" password="${SASL_PASSWORD}";
+ssl.truststore.location=${SSL_TRUSTSTORE_LOCATION}
+ssl.truststore.password=${SSL_TRUSTSTORE_PASSWORD:-}
+ssl.truststore.type=${SSL_TRUSTSTORE_TYPE:-JKS}
+ssl.keystore.location=${SSL_KEYSTORE_LOCATION}
+ssl.keystore.password=${SSL_KEYSTORE_PASSWORD:-}
+ssl.keystore.type=${SSL_KEYSTORE_TYPE:-JKS}
+ssl.key.password=${SSL_KEY_PASSWORD:-${SSL_KEYSTORE_PASSWORD:-}}
+EOF
+
+echo "client.properties ready for ${BOOTSTRAP_SERVERS} (SASL_SSL/${SASL_MECHANISM})"
+exec "$@"
+
+
+# 1. Can I connect and log in?
+kafka-broker-api-versions --bootstrap-server "$BOOTSTRAP_SERVERS" --command-config /tmp/client.properties | head -3
+
+# 2. Can I see the topics?
+kafka-topics --bootstrap-server "$BOOTSTRAP_SERVERS" --command-config /tmp/client.properties --list
+
+# 3. Can I read my topic? (last 5 messages from the start)
+kafka-console-consumer --bootstrap-server "$BOOTSTRAP_SERVERS" --consumer.config /tmp/client.properties \
+  --topic MY_TOPIC --from-beginning --max-messages 5
