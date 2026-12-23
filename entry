@@ -59,3 +59,111 @@ echo "Kafka toolbox ready. Bootstrap: ${BOOTSTRAP_SERVERS} (${SECURITY_PROTOCOL}
 echo "Client config: ${CONF}  ->  run 'kt help'"
 
 exec "$@"
+
+
+######################################################
+
+#!/usr/bin/env bash
+# Generates one Kafka client config per cluster (SASL_SSL + keystore/truststore)
+# from environment variables and mounted secrets, then runs the given command.
+#
+# KAFKA_CLUSTERS lists the clusters, e.g. "legacy onprem".
+# For each cluster NAME, variables are prefixed with NAME in upper case
+# (dashes become underscores), e.g. for "onprem":
+#   ONPREM_BOOTSTRAP_SERVERS        (required)
+#   ONPREM_SECURITY_PROTOCOL        (default SASL_SSL)
+#   ONPREM_SASL_MECHANISM           (default SCRAM-SHA-512)
+#   ONPREM_SASL_USERNAME / ONPREM_SASL_PASSWORD   or   ONPREM_SASL_JAAS_CONFIG
+#   ONPREM_SSL_TRUSTSTORE_LOCATION / _PASSWORD / _TYPE
+#   ONPREM_SSL_KEYSTORE_LOCATION / _PASSWORD / _TYPE
+#   ONPREM_SSL_KEY_PASSWORD
+#   ONPREM_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM  (set to "" only if needed)
+#   ONPREM_KAFKA_EXTRA_PROPERTIES   (free-form lines)
+# KT_DEFAULT_CLUSTER picks the cluster kt uses by default (else the first one).
+set -euo pipefail
+
+CONF_DIR="${KAFKA_CONF_DIR:-/tmp/kafka}"
+mkdir -p "$CONF_DIR"
+umask 077
+
+die() { echo "entrypoint: $*" >&2; exit 1; }
+
+CLUSTERS="${KAFKA_CLUSTERS:?KAFKA_CLUSTERS is required, e.g. \"legacy onprem\"}"
+
+# get PREFIX NAME [DEFAULT] -> value of ${PREFIX}_${NAME}
+get() { local v="${1}_${2}"; printf '%s' "${!v:-${3:-}}"; }
+isset() { local v="${1}_${2}"; [[ -n "${!v+x}" ]]; }
+
+: > "$CONF_DIR/clusters"
+
+for c in $CLUSTERS; do
+  [[ "$c" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "invalid cluster name '$c' (use a-z, 0-9, -)"
+  P="$(printf '%s' "$c" | tr 'a-z-' 'A-Z_')"
+
+  bs="$(get "$P" BOOTSTRAP_SERVERS)"
+  [[ -n "$bs" ]] || die "${P}_BOOTSTRAP_SERVERS is required for cluster '$c'"
+
+  proto="$(get "$P" SECURITY_PROTOCOL SASL_SSL)"
+  mech="$(get "$P" SASL_MECHANISM SCRAM-SHA-512)"
+  jaas="$(get "$P" SASL_JAAS_CONFIG)"
+
+  if [[ "$proto" == SASL_* && -z "$jaas" ]]; then
+    user="$(get "$P" SASL_USERNAME)"; pass="$(get "$P" SASL_PASSWORD)"
+    [[ -n "$user" && -n "$pass" ]] || die "cluster '$c': set ${P}_SASL_USERNAME and ${P}_SASL_PASSWORD (or ${P}_SASL_JAAS_CONFIG)"
+    case "$mech" in
+      PLAIN)   module="org.apache.kafka.common.security.plain.PlainLoginModule" ;;
+      SCRAM-*) module="org.apache.kafka.common.security.scram.ScramLoginModule" ;;
+      *) die "cluster '$c': unsupported ${P}_SASL_MECHANISM=$mech, set ${P}_SASL_JAAS_CONFIG yourself" ;;
+    esac
+    jaas="${module} required username=\"${user}\" password=\"${pass}\";"
+  fi
+
+  conf="$CONF_DIR/$c.properties"
+  {
+    echo "# cluster: $c"
+    echo "security.protocol=${proto}"
+    if [[ "$proto" == SASL_* ]]; then
+      echo "sasl.mechanism=${mech}"
+      echo "sasl.jaas.config=${jaas}"
+    fi
+
+    ts="$(get "$P" SSL_TRUSTSTORE_LOCATION)"
+    if [[ -n "$ts" ]]; then
+      [[ -r "$ts" ]] || die "cluster '$c': truststore not readable: $ts"
+      echo "ssl.truststore.location=${ts}"
+      echo "ssl.truststore.password=$(get "$P" SSL_TRUSTSTORE_PASSWORD)"
+      echo "ssl.truststore.type=$(get "$P" SSL_TRUSTSTORE_TYPE JKS)"
+    fi
+
+    ks="$(get "$P" SSL_KEYSTORE_LOCATION)"
+    if [[ -n "$ks" ]]; then
+      [[ -r "$ks" ]] || die "cluster '$c': keystore not readable: $ks"
+      ksp="$(get "$P" SSL_KEYSTORE_PASSWORD)"
+      echo "ssl.keystore.location=${ks}"
+      echo "ssl.keystore.password=${ksp}"
+      echo "ssl.keystore.type=$(get "$P" SSL_KEYSTORE_TYPE JKS)"
+      echo "ssl.key.password=$(get "$P" SSL_KEY_PASSWORD "$ksp")"
+    fi
+
+    if isset "$P" SSL_ENDPOINT_IDENTIFICATION_ALGORITHM; then
+      echo "ssl.endpoint.identification.algorithm=$(get "$P" SSL_ENDPOINT_IDENTIFICATION_ALGORITHM)"
+    fi
+
+    extra="$(get "$P" KAFKA_EXTRA_PROPERTIES)"
+    [[ -n "$extra" ]] && printf '%s\n' "$extra"
+    true
+  } > "$conf"
+
+  printf '%s\n' "$bs" > "$CONF_DIR/$c.bootstrap"
+  echo "$c" >> "$CONF_DIR/clusters"
+  echo "Cluster '$c' ready: $bs (${proto}/${mech})"
+done
+
+default="${KT_DEFAULT_CLUSTER:-$(head -n1 "$CONF_DIR/clusters")}"
+grep -qx "$default" "$CONF_DIR/clusters" || die "KT_DEFAULT_CLUSTER='$default' is not in KAFKA_CLUSTERS"
+printf '%s\n' "$default" > "$CONF_DIR/current"
+
+echo "Default cluster: $default   ->  run 'kt help'"
+exec "$@"
+
+
