@@ -1,0 +1,33 @@
+# ========== Cluster 0: on-premise (SSL) ==========
+# Kafka property (cp-kafka)                 ->  Kafbat variable
+(cluster name, Kafbat only)                 ->  KAFKA_CLUSTERS_0_NAME
+bootstrap.servers                           ->  KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS
+security.protocol=SSL                       ->  KAFKA_CLUSTERS_0_PROPERTIES_SECURITY_PROTOCOL
+ssl.truststore.location                     ->  KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_LOCATION
+ssl.truststore.password                     ->  KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_PASSWORD
+ssl.truststore.type                         ->  KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_TYPE
+ssl.keystore.location                       ->  KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEYSTORE_LOCATION
+ssl.keystore.password                       ->  KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEYSTORE_PASSWORD
+ssl.keystore.type                           ->  KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEYSTORE_TYPE
+ssl.key.password                            ->  KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEY_PASSWORD
+ssl.endpoint.identification.algorithm       ->  KAFKA_CLUSTERS_0_PROPERTIES_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM   (optional)
+
+# ========== Cluster 1: cloud (SASL_SSL) ==========
+# Kafka property (cp-kafka)                 ->  Kafbat variable
+(cluster name, Kafbat only)                 ->  KAFKA_CLUSTERS_1_NAME
+bootstrap.servers                           ->  KAFKA_CLUSTERS_1_BOOTSTRAPSERVERS
+security.protocol=SASL_SSL                  ->  KAFKA_CLUSTERS_1_PROPERTIES_SECURITY_PROTOCOL
+sasl.mechanism                              ->  KAFKA_CLUSTERS_1_PROPERTIES_SASL_MECHANISM
+sasl.jaas.config                            ->  KAFKA_CLUSTERS_1_PROPERTIES_SASL_JAAS_CONFIG
+ssl.truststore.location                     ->  KAFKA_CLUSTERS_1_PROPERTIES_SSL_TRUSTSTORE_LOCATION
+ssl.truststore.password                     ->  KAFKA_CLUSTERS_1_PROPERTIES_SSL_TRUSTSTORE_PASSWORD
+ssl.truststore.type                         ->  KAFKA_CLUSTERS_1_PROPERTIES_SSL_TRUSTSTORE_TYPE
+ssl.keystore.location                       ->  KAFKA_CLUSTERS_1_PROPERTIES_SSL_KEYSTORE_LOCATION      (only if cloud also needs a client cert)
+ssl.keystore.password                       ->  KAFKA_CLUSTERS_1_PROPERTIES_SSL_KEYSTORE_PASSWORD      (only if keystore)
+ssl.keystore.type                           ->  KAFKA_CLUSTERS_1_PROPERTIES_SSL_KEYSTORE_TYPE          (only if keystore)
+ssl.key.password                            ->  KAFKA_CLUSTERS_1_PROPERTIES_SSL_KEY_PASSWORD           (only if keystore)
+ssl.endpoint.identification.algorithm       ->  KAFKA_CLUSTERS_1_PROPERTIES_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM   (optional)
+
+# ========== Kafbat UI settings (no Kafka equivalent) ==========
+AUTH_TYPE=DISABLED
+DYNAMIC_CONFIG_ENABLED=false
